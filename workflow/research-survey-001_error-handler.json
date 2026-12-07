@@ -1,0 +1,273 @@
+{
+  "name": "research survey 001 - Error Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Error handler for research survey 001\nStarts only when the main workflow fails in an automatic run. It (1) e-mails the administrator, then (2) logs a WORKFLOW_ERROR row in Audit_Log.\nThe e-mail is sent first, so you are still alerted if Google Sheets is the thing that failed.\n\n**Setup:** select the servey-Outh-001 credentials, replace REPLACE_WITH_ADMIN_EMAIL, **Publish** this workflow, then open the main workflow > Settings > Error workflow and choose this one.",
+        "height": 230,
+        "width": 760,
+        "color": 4
+      },
+      "id": "f404f8a1-ca0f-53a9-8cee-57ea1697b6fd",
+      "name": "Note - Error handler",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -300
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "967be0d9-c742-5e8d-8178-e2cf4c240b99",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Format Error: turn the Error Trigger payload into an Audit_Log row and an administrator e-mail.\nconst e = $input.first().json;\nconst ex = e.execution || {}, wf = e.workflow || {}, tr = e.trigger || {};\nconst err = ex.error || tr.error || {};\nconst message = String(err.message || 'Unknown error').slice(0, 400);\nconst node = ex.lastNodeExecuted || (err.node && err.node.name) || (tr.error ? 'Trigger' : 'unknown');\nconst execId = ex.id || ('T' + Date.now());\nconst when = new Date().toISOString();\nconst recovery = 'Records already in Raw_Submissions are safe. To recover, open the main workflow and run Manual Batch Run: every write is keyed on Record_ID, so no duplicates are created.';\nconst esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nreturn [{ json: {\n  Log_ID: 'LOG-ERR-' + execId, Timestamp: when, Workflow_Run_ID: 'EXEC-' + execId, Record_ID: '', Event_Type: 'WORKFLOW_ERROR', Decision: 'FAILED', Reason_Codes: 'WORKFLOW_ERROR',\n  Details: ('Workflow \"' + (wf.name || 'unknown') + '\" failed at node \"' + node + '\": ' + message + '. ' + recovery).slice(0, 900),\n  subject: '[Survey Validation] WORKFLOW ERROR in ' + (wf.name || 'workflow'),\n  html: '<p>The workflow <b>' + esc(wf.name || 'unknown') + '</b> failed.</p><ul><li>Node: ' + esc(node) + '</li><li>Error: ' + esc(message) + '</li><li>Execution: ' + esc(execId) + (ex.url ? ' (<a href=\"' + esc(ex.url) + '\">open</a>)' : '') + '</li><li>Time (UTC): ' + esc(when) + '</li></ul><p>' + esc(recovery) + '</p>',\n} }];\n"
+      },
+      "id": "6e674033-f842-586c-886c-4de0172f1608",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "notes": "Builds the audit row and the e-mail text from the failure details.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "REPLACE_WITH_ADMIN_EMAIL",
+        "subject": "={{ $('Format Error').first().json.subject }}",
+        "emailType": "html",
+        "message": "={{ $('Format Error').first().json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "d6077caf-668c-5f15-a45b-521be9f810fc",
+      "name": "Alert Administrator (Gmail)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        480,
+        0
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "servey-Outh-001-gmail",
+          "name": "servey-Outh-001 Gmail"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Replace REPLACE_WITH_ADMIN_EMAIL inside n8n. Continues to logging even if sending fails.",
+      "notesInFlow": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Audit_Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Log_ID": "={{ $('Format Error').first().json.Log_ID }}",
+            "Timestamp": "={{ $('Format Error').first().json.Timestamp }}",
+            "Workflow_Run_ID": "={{ $('Format Error').first().json.Workflow_Run_ID }}",
+            "Record_ID": "={{ $('Format Error').first().json.Record_ID }}",
+            "Event_Type": "={{ $('Format Error').first().json.Event_Type }}",
+            "Decision": "={{ $('Format Error').first().json.Decision }}",
+            "Reason_Codes": "={{ $('Format Error').first().json.Reason_Codes }}",
+            "Alert_Sent": "={{ $json.error ? 'No - administrator alert failed' : 'Yes - Gmail to administrator' }}",
+            "Details": "={{ $('Format Error').first().json.Details }}"
+          },
+          "matchingColumns": [
+            "Log_ID"
+          ],
+          "schema": [
+            {
+              "id": "Log_ID",
+              "displayName": "Log_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Workflow_Run_ID",
+              "displayName": "Workflow_Run_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Record_ID",
+              "displayName": "Record_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Event_Type",
+              "displayName": "Event_Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Decision",
+              "displayName": "Decision",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Reason_Codes",
+              "displayName": "Reason_Codes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Alert_Sent",
+              "displayName": "Alert_Sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Details",
+              "displayName": "Details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "50419e19-1a99-5644-866e-af6bc391d673",
+      "name": "Log Failure to Audit_Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "servey-Outh-001-sheets",
+          "name": "servey-Outh-001 Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Alert Administrator (Gmail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Administrator (Gmail)": {
+      "main": [
+        [
+          {
+            "node": "Log Failure to Audit_Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Kampala",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "research-survey-001"
+  }
+}

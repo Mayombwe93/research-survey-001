@@ -1,0 +1,1407 @@
+{
+  "name": "research survey 001",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## research survey 001 - NGO Survey Validation & Reporting\n**Flow:** Form response -> Raw_Submissions -> duplicate/validation checks -> Clean_Reporting_Data or Needs_Review -> Gmail/Telegram alerts -> Audit_Log.\n\n**Two entry points, one pipeline:**\n1. *Form Response Added* runs by itself once this workflow is **Published** (checks every 5 minutes).\n2. *Manual Batch Run* reads ALL rows of Form Responses 1 (use for the first load, TC-09 re-run, and recovery).\n\nEvery write is keyed on Record_ID (or Log_ID), so running twice never creates duplicates. Nothing is ever deleted.\n\n**Before first run:** select the servey-Outh-001 credential on every Google/Telegram node and replace the REPLACE_WITH_... placeholders (Gmail To, Telegram Chat ID). Then open Settings and choose the error workflow.",
+        "height": 300,
+        "width": 760,
+        "color": 4
+      },
+      "id": "5606faa4-69e9-5b54-929e-29193515cb6d",
+      "name": "Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1180,
+        -380
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## TC-10 failure test\nThe node **TC-10 Simulated Failure** is DISABLED. To test: Publish this workflow, enable that node, submit a new form response. The run fails after Raw_Submissions is saved, retries 3 times, and the error workflow logs it and alerts the administrator. Then DISABLE the node and run **Manual Batch Run** to recover with no duplicates.\n(The error workflow only fires on automatic runs, not on manual test runs.)",
+        "height": 220,
+        "width": 640,
+        "color": 3
+      },
+      "id": "e5a1c2c4-e7c3-556d-aaf7-d830685f453b",
+      "name": "Note - TC-10",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2000,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "triggerOAuth2",
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 5,
+              "unit": "minutes"
+            }
+          ]
+        },
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Form Responses 1",
+          "mode": "name"
+        },
+        "event": "rowAdded",
+        "options": {}
+      },
+      "id": "29498f22-8f2c-52e0-a310-e29f8917baac",
+      "name": "Form Response Added",
+      "type": "n8n-nodes-base.googleSheetsTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1100,
+        0
+      ],
+      "credentials": {
+        "googleSheetsTriggerOAuth2Api": {
+          "id": "servey-Outh-001-sheets-trigger",
+          "name": "servey-Outh-001 Google Sheets Trigger"
+        }
+      },
+      "notes": "Watches the Google Form response tab. Rows that already exist when you publish are ignored: use Manual Batch Run for those.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {},
+      "id": "2bbadb52-29af-5262-86d5-5f8b946bb2cc",
+      "name": "Manual Batch Run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1100,
+        220
+      ],
+      "notes": "Click Execute workflow to (re)process every form response safely.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Form Responses 1",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "f704a88f-fe4e-52f8-b25d-c11143e1c073",
+      "name": "Read All Form Responses",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -860,
+        220
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "servey-Outh-001-sheets",
+          "name": "servey-Outh-001 Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ---------- shared helpers (research survey 001) ----------\nconst clean = (v) => (v === undefined || v === null) ? '' : String(v).trim();\nconst pad = (n, w = 2) => String(n).padStart(w, '0');\nconst pickStr = (r, keys) => { for (const k of keys) { if (r[k] !== undefined && r[k] !== null && String(r[k]).trim() !== '') return String(r[k]); } return ''; };\nconst pickRaw = (r, keys) => { for (const k of keys) { if (r[k] !== undefined && r[k] !== null && String(r[k]).trim() !== '') return r[k]; } return ''; };\n\n// Sortable 14-digit timestamp from the form's timestamp text (sheet locale is M/D/YYYY).\nfunction ts14(s) {\n  s = clean(s);\n  let m = s.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?/);\n  if (m) return m[1] + pad(m[2]) + pad(m[3]) + pad(m[4]) + m[5] + pad(m[6] || 0);\n  m = s.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ T,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?\\s*([AaPp][Mm])?/);\n  if (m) {\n    let mon = +m[1], day = +m[2], hr = +m[4];\n    if (mon > 12) { const t = mon; mon = day; day = t; }\n    if (m[7]) { const pm = m[7].toLowerCase() === 'pm'; if (pm && hr < 12) hr += 12; if (!pm && hr === 12) hr = 0; }\n    return m[3] + pad(mon) + pad(day) + pad(hr) + m[5] + pad(m[6] || 0);\n  }\n  return (s.replace(/\\D/g, '') + '00000000000000').slice(0, 14);\n}\n\nfunction hash8(s) {\n  let h = 0x811c9dc5;\n  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }\n  return h.toString(16).toUpperCase().padStart(8, '0');\n}\n\n// Uganda phone normalisation -> +256XXXXXXXXX (mobile 7xx, landline 3xx/4xx)\nfunction normPhone(v) {\n  let s = clean(v);\n  if (!s) return { value: '', status: 'MISSING' };\n  s = s.replace(/[\\s\\-().]/g, '');\n  if (s.startsWith('+')) s = s.slice(1); else if (s.startsWith('00')) s = s.slice(2);\n  if (!/^\\d+$/.test(s)) return { value: '', status: 'INVALID' };\n  if (s.startsWith('256') && s.length === 12) s = s.slice(3);\n  else if (s.startsWith('0') && s.length === 10) s = s.slice(1);\n  if (/^[347]\\d{8}$/.test(s)) return { value: '+256' + s, status: 'OK' };\n  return { value: '', status: 'INVALID' };\n}\n\nfunction checkAge(v) {\n  const s = clean(v);\n  if (s === '') return { ok: false };\n  const n = Number(s);\n  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 15 || n > 35) return { ok: false };\n  return { ok: true, value: n };\n}\n\n// Accepts YYYY-MM-DD and DD/MM/YYYY (also - or . separators). Returns YYYY-MM-DD or null.\nfunction parseDate(v) {\n  const s = clean(v);\n  if (!s) return null;\n  let y, m, d, mm;\n  if ((mm = s.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})$/))) { y = +mm[1]; m = +mm[2]; d = +mm[3]; }\n  else if ((mm = s.match(/^(\\d{1,2})[\\/\\-.](\\d{1,2})[\\/\\-.](\\d{4})$/))) { d = +mm[1]; m = +mm[2]; y = +mm[3]; }\n  else return null;\n  if (y < 2000 || y > 2100) return null;\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;\n  return y + '-' + pad(m) + '-' + pad(d);\n}\n\n// ---------- district mapping list (edit here to extend) ----------\nconst DISTRICTS = ['Abim','Adjumani','Agago','Alebtong','Amolatar','Amudat','Amuria','Amuru','Apac','Arua','Budaka','Bududa','Bugiri','Bugweri','Buhweju','Buikwe','Bukedea','Bukomansimbi','Bukwo','Bulambuli','Buliisa','Bundibugyo','Bunyangabu','Bushenyi','Busia','Butaleja','Butambala','Butebo','Buvuma','Buyende','Dokolo','Gomba','Gulu','Hoima','Ibanda','Iganga','Isingiro','Jinja','Kaabong','Kabale','Kabarole','Kaberamaido','Kagadi','Kakumiro','Kalaki','Kalangala','Kaliro','Kalungu','Kampala','Kamuli','Kamwenge','Kanungu','Kapchorwa','Kapelebyong','Karenga','Kasese','Kasanda','Katakwi','Kayunga','Kazo','Kibaale','Kiboga','Kibuku','Kikuube','Kiruhura','Kiryandongo','Kisoro','Kitagwenda','Kitgum','Koboko','Kole','Kotido','Kumi','Kwania','Kween','Kyankwanzi','Kyegegwa','Kyenjojo','Kyotera','Lamwo','Lira','Luuka','Luweero','Lwengo','Lyantonde','Madi-Okollo','Manafwa','Maracha','Masaka','Masindi','Mayuge','Mbale','Mbarara','Mitooma','Mityana','Moroto','Moyo','Mpigi','Mubende','Mukono','Nabilatuk','Nakapiripirit','Nakaseke','Nakasongola','Namayingo','Namisindwa','Namutumba','Napak','Nebbi','Ngora','Ntoroko','Ntungamo','Nwoya','Obongi','Omoro','Otuke','Oyam','Pader','Pakwach','Pallisa','Rakai','Rubanda','Rubirizi','Rukiga','Rukungiri','Rwampara','Sembabule','Serere','Sheema','Sironko','Soroti','Terego','Tororo','Wakiso','Yumbe','Zombo'];\nconst DISTRICT_ALIASES = { 'kampala city': 'Kampala', 'kampala capital city': 'Kampala', 'fort portal': 'Kabarole', 'fort portal city': 'Kabarole', 'kassanda': 'Kasanda', 'luwero': 'Luweero', 'ssembabule': 'Sembabule', 'kibale': 'Kibaale', 'madi okollo': 'Madi-Okollo' };\nconst dKey = (s) => clean(s).toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/[^a-z ]/g, ' ').replace(/\\s+/g, ' ').trim();\nconst DMAP = new Map();\nDISTRICTS.forEach((n) => DMAP.set(dKey(n), n));\nObject.entries(DISTRICT_ALIASES).forEach(([k, v]) => DMAP.set(dKey(k), v));\nfunction stdDistrict(v) {\n  const k = dKey(v);\n  if (!k) return '';\n  if (DMAP.has(k)) return DMAP.get(k);\n  const k2 = k.replace(/ (district|dist|city|municipality)$/, '');\n  return DMAP.has(k2) ? DMAP.get(k2) : '';\n}\n\n// ---------- name similarity for possible duplicates ----------\nconst nameTokens = (s) => clean(s).toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/['\\u2019-]/g, '').replace(/[^a-z\\s]/g, ' ').split(/\\s+/).filter(Boolean).sort();\nfunction lev(a, b) {\n  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);\n  for (let j = 1; j <= b.length; j++) dp[0][j] = j;\n  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)\n    dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));\n  return dp[a.length][b.length];\n}\nconst tokSim = (a, b) => 1 - lev(a, b) / Math.max(a.length, b.length, 1);\nfunction similarNames(ta, tb) {\n  if (ta.length < 2 || ta.length !== tb.length) return false;\n  for (let i = 0; i < ta.length; i++) if (tokSim(ta[i], tb[i]) < 0.79) return false;\n  return true;\n}\nconst NEG_CONSENT = /^(no|n|false|declined?|refused?|disagree)\\b/i;\n\n// Prepare Records: map Google Form columns to Raw_Submissions columns, build a deterministic Record_ID.\nconst rows = $input.all().map((i) => i.json);\nconst stamp = new Date().toISOString().replace(/\\D/g, '').slice(0, 14);\nlet execId = '';\ntry { execId = String($execution.id || ''); } catch (e) { execId = ''; }\nconst runId = 'RUN-' + stamp + (execId ? '-' + execId : '');\nconst seen = new Map();\nconst out = [];\nfor (const r of rows) {\n  const rec = {\n    Timestamp: pickStr(r, ['Timestamp']),\n    Participant_ID: pickStr(r, ['Participant ID', 'Participant_ID']),\n    Full_Name: pickStr(r, ['Full Name', 'Full_Name']),\n    Phone: pickRaw(r, ['Phone Number', 'Phone']),\n    Email: pickStr(r, ['Email', 'Email Address']),\n    Age: pickRaw(r, ['Age']),\n    District: pickStr(r, ['District']),\n    Survey_Date: pickStr(r, ['Survey Date', 'Survey_Date']),\n    Consent: pickStr(r, ['Consent']),\n  };\n  if (Object.values(rec).every((v) => clean(v) === '')) continue;\n  const key = [rec.Full_Name, rec.Email, String(rec.Phone).replace(/\\D/g, ''), rec.Participant_ID].map((x) => clean(x).toLowerCase()).join('|');\n  const base = 'REC-' + ts14(rec.Timestamp) + '-' + hash8(key);\n  const n = seen.get(base) || 0;\n  seen.set(base, n + 1);\n  out.push({ json: { Record_ID: n ? base + '-' + (n + 1) : base, ...rec, Workflow_Run_ID: runId } });\n}\nreturn out;\n"
+      },
+      "id": "471fe496-9b0d-50b4-ad25-b71a52a8b2ff",
+      "name": "Prepare Records",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -620,
+        100
+      ],
+      "notes": "Maps form columns to sheet columns and builds the deterministic Record_ID.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Raw_Submissions",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Record_ID": "={{ $json.Record_ID }}",
+            "Timestamp": "={{ $json.Timestamp }}",
+            "Participant_ID": "={{ $json.Participant_ID }}",
+            "Full_Name": "={{ $json.Full_Name }}",
+            "Phone": "={{ $json.Phone }}",
+            "Email": "={{ $json.Email }}",
+            "Age": "={{ $json.Age }}",
+            "District": "={{ $json.District }}",
+            "Survey_Date": "={{ $json.Survey_Date }}",
+            "Consent": "={{ $json.Consent }}"
+          },
+          "matchingColumns": [
+            "Record_ID"
+          ],
+          "schema": [
+            {
+              "id": "Record_ID",
+              "displayName": "Record_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Participant_ID",
+              "displayName": "Participant_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Full_Name",
+              "displayName": "Full_Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Age",
+              "displayName": "Age",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "District",
+              "displayName": "District",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Survey_Date",
+              "displayName": "Survey_Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Consent",
+              "displayName": "Consent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "df5a13c8-fcd5-532c-9ed9-b71368c01b74",
+      "name": "Save to Raw_Submissions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -380,
+        100
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "servey-Outh-001-sheets",
+          "name": "servey-Outh-001 Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Original values, exactly as received. Upsert on Record_ID.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// TC-10 ONLY. This node is DISABLED by default. Enable it to simulate a failure after Raw_Submissions was written.\nthrow new Error('TC-10 simulated failure: processing stopped after Raw_Submissions was saved');\n"
+      },
+      "id": "a1499b36-b6aa-5ad2-bc28-16475ead7144",
+      "name": "TC-10 Simulated Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -140,
+        100
+      ],
+      "disabled": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "DISABLED. Enable only for test TC-10.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Raw_Submissions",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "78efe652-1b28-5b25-9aef-4de0e151a62f",
+      "name": "Read Raw_Submissions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        100,
+        100
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "servey-Outh-001-sheets",
+          "name": "servey-Outh-001 Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "notes": "All stored records, used to find earlier duplicates.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Audit_Log",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "ae4bb695-078e-5987-a23c-3df258002b0b",
+      "name": "Read Audit_Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        340,
+        100
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "servey-Outh-001-sheets",
+          "name": "servey-Outh-001 Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "notes": "Which records were already processed and alerted (re-run safety).",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ---------- shared helpers (research survey 001) ----------\nconst clean = (v) => (v === undefined || v === null) ? '' : String(v).trim();\nconst pad = (n, w = 2) => String(n).padStart(w, '0');\nconst pickStr = (r, keys) => { for (const k of keys) { if (r[k] !== undefined && r[k] !== null && String(r[k]).trim() !== '') return String(r[k]); } return ''; };\nconst pickRaw = (r, keys) => { for (const k of keys) { if (r[k] !== undefined && r[k] !== null && String(r[k]).trim() !== '') return r[k]; } return ''; };\n\n// Sortable 14-digit timestamp from the form's timestamp text (sheet locale is M/D/YYYY).\nfunction ts14(s) {\n  s = clean(s);\n  let m = s.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})[ T](\\d{1,2}):(\\d{2})(?::(\\d{2}))?/);\n  if (m) return m[1] + pad(m[2]) + pad(m[3]) + pad(m[4]) + m[5] + pad(m[6] || 0);\n  m = s.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})[ T,]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?\\s*([AaPp][Mm])?/);\n  if (m) {\n    let mon = +m[1], day = +m[2], hr = +m[4];\n    if (mon > 12) { const t = mon; mon = day; day = t; }\n    if (m[7]) { const pm = m[7].toLowerCase() === 'pm'; if (pm && hr < 12) hr += 12; if (!pm && hr === 12) hr = 0; }\n    return m[3] + pad(mon) + pad(day) + pad(hr) + m[5] + pad(m[6] || 0);\n  }\n  return (s.replace(/\\D/g, '') + '00000000000000').slice(0, 14);\n}\n\nfunction hash8(s) {\n  let h = 0x811c9dc5;\n  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }\n  return h.toString(16).toUpperCase().padStart(8, '0');\n}\n\n// Uganda phone normalisation -> +256XXXXXXXXX (mobile 7xx, landline 3xx/4xx)\nfunction normPhone(v) {\n  let s = clean(v);\n  if (!s) return { value: '', status: 'MISSING' };\n  s = s.replace(/[\\s\\-().]/g, '');\n  if (s.startsWith('+')) s = s.slice(1); else if (s.startsWith('00')) s = s.slice(2);\n  if (!/^\\d+$/.test(s)) return { value: '', status: 'INVALID' };\n  if (s.startsWith('256') && s.length === 12) s = s.slice(3);\n  else if (s.startsWith('0') && s.length === 10) s = s.slice(1);\n  if (/^[347]\\d{8}$/.test(s)) return { value: '+256' + s, status: 'OK' };\n  return { value: '', status: 'INVALID' };\n}\n\nfunction checkAge(v) {\n  const s = clean(v);\n  if (s === '') return { ok: false };\n  const n = Number(s);\n  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 15 || n > 35) return { ok: false };\n  return { ok: true, value: n };\n}\n\n// Accepts YYYY-MM-DD and DD/MM/YYYY (also - or . separators). Returns YYYY-MM-DD or null.\nfunction parseDate(v) {\n  const s = clean(v);\n  if (!s) return null;\n  let y, m, d, mm;\n  if ((mm = s.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})$/))) { y = +mm[1]; m = +mm[2]; d = +mm[3]; }\n  else if ((mm = s.match(/^(\\d{1,2})[\\/\\-.](\\d{1,2})[\\/\\-.](\\d{4})$/))) { d = +mm[1]; m = +mm[2]; y = +mm[3]; }\n  else return null;\n  if (y < 2000 || y > 2100) return null;\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;\n  return y + '-' + pad(m) + '-' + pad(d);\n}\n\n// ---------- district mapping list (edit here to extend) ----------\nconst DISTRICTS = ['Abim','Adjumani','Agago','Alebtong','Amolatar','Amudat','Amuria','Amuru','Apac','Arua','Budaka','Bududa','Bugiri','Bugweri','Buhweju','Buikwe','Bukedea','Bukomansimbi','Bukwo','Bulambuli','Buliisa','Bundibugyo','Bunyangabu','Bushenyi','Busia','Butaleja','Butambala','Butebo','Buvuma','Buyende','Dokolo','Gomba','Gulu','Hoima','Ibanda','Iganga','Isingiro','Jinja','Kaabong','Kabale','Kabarole','Kaberamaido','Kagadi','Kakumiro','Kalaki','Kalangala','Kaliro','Kalungu','Kampala','Kamuli','Kamwenge','Kanungu','Kapchorwa','Kapelebyong','Karenga','Kasese','Kasanda','Katakwi','Kayunga','Kazo','Kibaale','Kiboga','Kibuku','Kikuube','Kiruhura','Kiryandongo','Kisoro','Kitagwenda','Kitgum','Koboko','Kole','Kotido','Kumi','Kwania','Kween','Kyankwanzi','Kyegegwa','Kyenjojo','Kyotera','Lamwo','Lira','Luuka','Luweero','Lwengo','Lyantonde','Madi-Okollo','Manafwa','Maracha','Masaka','Masindi','Mayuge','Mbale','Mbarara','Mitooma','Mityana','Moroto','Moyo','Mpigi','Mubende','Mukono','Nabilatuk','Nakapiripirit','Nakaseke','Nakasongola','Namayingo','Namisindwa','Namutumba','Napak','Nebbi','Ngora','Ntoroko','Ntungamo','Nwoya','Obongi','Omoro','Otuke','Oyam','Pader','Pakwach','Pallisa','Rakai','Rubanda','Rubirizi','Rukiga','Rukungiri','Rwampara','Sembabule','Serere','Sheema','Sironko','Soroti','Terego','Tororo','Wakiso','Yumbe','Zombo'];\nconst DISTRICT_ALIASES = { 'kampala city': 'Kampala', 'kampala capital city': 'Kampala', 'fort portal': 'Kabarole', 'fort portal city': 'Kabarole', 'kassanda': 'Kasanda', 'luwero': 'Luweero', 'ssembabule': 'Sembabule', 'kibale': 'Kibaale', 'madi okollo': 'Madi-Okollo' };\nconst dKey = (s) => clean(s).toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/[^a-z ]/g, ' ').replace(/\\s+/g, ' ').trim();\nconst DMAP = new Map();\nDISTRICTS.forEach((n) => DMAP.set(dKey(n), n));\nObject.entries(DISTRICT_ALIASES).forEach(([k, v]) => DMAP.set(dKey(k), v));\nfunction stdDistrict(v) {\n  const k = dKey(v);\n  if (!k) return '';\n  if (DMAP.has(k)) return DMAP.get(k);\n  const k2 = k.replace(/ (district|dist|city|municipality)$/, '');\n  return DMAP.has(k2) ? DMAP.get(k2) : '';\n}\n\n// ---------- name similarity for possible duplicates ----------\nconst nameTokens = (s) => clean(s).toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/['\\u2019-]/g, '').replace(/[^a-z\\s]/g, ' ').split(/\\s+/).filter(Boolean).sort();\nfunction lev(a, b) {\n  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);\n  for (let j = 1; j <= b.length; j++) dp[0][j] = j;\n  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)\n    dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));\n  return dp[a.length][b.length];\n}\nconst tokSim = (a, b) => 1 - lev(a, b) / Math.max(a.length, b.length, 1);\nfunction similarNames(ta, tb) {\n  if (ta.length < 2 || ta.length !== tb.length) return false;\n  for (let i = 0; i < ta.length; i++) if (tokSim(ta[i], tb[i]) < 0.79) return false;\n  return true;\n}\nconst NEG_CONSENT = /^(no|n|false|declined?|refused?|disagree)\\b/i;\n\n// Validate and Classify: rules, reason codes, duplicate detection, standardisation.\nconst batch = $('Prepare Records').all().map((i) => i.json);\nconst rawRows = $('Read Raw_Submissions').all().map((i) => i.json).filter((r) => r.Record_ID);\nconst logged = new Set($input.all().map((i) => i.json.Log_ID).filter(Boolean));\nconst processedAt = new Date().toISOString();\n\nfunction info(r) {\n  const phone = normPhone(r.Phone);\n  return {\n    id: String(r.Record_ID), key: ts14(r.Timestamp) + '|' + String(r.Record_ID),\n    phone: phone.value, email: clean(r.Email).toLowerCase(), pid: clean(r.Participant_ID).toUpperCase(),\n    dist: stdDistrict(r.District), tokens: nameTokens(r.Full_Name),\n  };\n}\n\n// Universe = every raw record already stored + this batch (batch values win).\nconst universe = new Map();\nfor (const r of rawRows) universe.set(String(r.Record_ID), r);\nfor (const r of batch) universe.set(String(r.Record_ID), r);\nconst sorted = [...universe.values()].map(info).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));\n\nconst seenPhone = new Map(), seenEmail = new Map(), seenPid = new Map(), byDistrict = new Map(), dup = new Map();\nfor (const u of sorted) {\n  let exactWith = '', via = '', possibleWith = '';\n  if (u.phone && seenPhone.has(u.phone)) { exactWith = seenPhone.get(u.phone); via = 'phone'; }\n  else if (u.email && seenEmail.has(u.email)) { exactWith = seenEmail.get(u.email); via = 'email'; }\n  else if (u.pid && seenPid.has(u.pid)) { exactWith = seenPid.get(u.pid); via = 'participant ID'; }\n  if (!exactWith && u.dist) {\n    for (const e of byDistrict.get(u.dist) || []) {\n      if (similarNames(u.tokens, e.tokens) && (!u.phone || u.phone !== e.phone) && (!u.pid || u.pid !== e.pid)) { possibleWith = e.id; break; }\n    }\n  }\n  dup.set(u.id, { exactWith, via, possibleWith });\n  if (u.phone && !seenPhone.has(u.phone)) seenPhone.set(u.phone, u.id);\n  if (u.email && !seenEmail.has(u.email)) seenEmail.set(u.email, u.id);\n  if (u.pid && !seenPid.has(u.pid)) seenPid.set(u.pid, u.id);\n  if (u.dist) { if (!byDistrict.has(u.dist)) byDistrict.set(u.dist, []); byDistrict.get(u.dist).push(u); }\n}\n\nconst HIGH = new Set(['MISSING_CONSENT', 'DUPLICATE_EXACT', 'DUPLICATE_POSSIBLE']);\nconst out = [];\nfor (const r of batch) {\n  const phone = normPhone(r.Phone), age = checkAge(r.Age), date = parseDate(r.Survey_Date);\n  const pid = clean(r.Participant_ID), consent = clean(r.Consent), dist = stdDistrict(r.District);\n  const reasons = [];\n  if (phone.status === 'MISSING') reasons.push('MISSING_PHONE'); else if (phone.status === 'INVALID') reasons.push('INVALID_PHONE');\n  if (!age.ok) reasons.push('INVALID_AGE');\n  if (!date) reasons.push('BAD_DATE_FORMAT');\n  if (!consent || NEG_CONSENT.test(consent)) reasons.push('MISSING_CONSENT');\n  if (!pid) reasons.push('MISSING_PARTICIPANT_ID');\n  if (!dist) reasons.push('DISTRICT_UNMATCHED');\n  const d = dup.get(String(r.Record_ID)) || {};\n  let note = '';\n  if (d.exactWith) { reasons.push('DUPLICATE_EXACT'); note = 'Matches ' + d.exactWith + ' on ' + d.via; }\n  else if (d.possibleWith) { reasons.push('DUPLICATE_POSSIBLE'); note = 'Similar name and same district as ' + d.possibleWith; }\n  const review = reasons.length > 0;\n  const alreadyLogged = logged.has('LOG-' + r.Record_ID);\n  out.push({ json: {\n    Record_ID: r.Record_ID, Timestamp: r.Timestamp, Participant_ID: r.Participant_ID, Full_Name: r.Full_Name, Phone: r.Phone,\n    Email: r.Email, Age: r.Age, District: r.District, Survey_Date: r.Survey_Date, Consent: r.Consent,\n    Clean_Participant_ID: pid, Clean_Full_Name: clean(r.Full_Name).replace(/\\s+/g, ' '), Clean_Phone: phone.value,\n    Clean_Email: clean(r.Email), Clean_Age: age.ok ? age.value : '', Clean_District: dist, Clean_Survey_Date: date || '', Clean_Consent: consent,\n    Decision: review ? 'REVIEW' : 'APPROVED', Reason_Codes: reasons.join(', '),\n    Severity: review ? (reasons.some((c) => HIGH.has(c)) ? 'High' : 'Medium') : '',\n    Temporary_Review_ID: reasons.includes('MISSING_PARTICIPANT_ID') ? 'TMP-' + String(r.Record_ID).replace(/^REC-/, '') : '',\n    Duplicate_Note: note, Processed_At: processedAt, Workflow_Run_ID: r.Workflow_Run_ID,\n    already_logged: alreadyLogged, alert_needed: review && !alreadyLogged,\n  } });\n}\nreturn out;\n"
+      },
+      "id": "9eb05ddd-4fec-5803-b779-ca2760daa0ba",
+      "name": "Validate and Classify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        100
+      ],
+      "notes": "Rules, reason codes, duplicates, district and date standardisation.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "440a519c-5014-5774-a848-72de9573f4f6",
+              "leftValue": "={{ $json.Decision }}",
+              "rightValue": "APPROVED",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4291fea7-8a45-525e-8405-f002c3e78a3d",
+      "name": "Is Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        820,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Clean_Reporting_Data",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Record_ID": "={{ $json.Record_ID }}",
+            "Participant_ID": "={{ $json.Clean_Participant_ID }}",
+            "Full_Name": "={{ $json.Clean_Full_Name }}",
+            "Phone": "={{ $json.Clean_Phone }}",
+            "Email": "={{ $json.Clean_Email }}",
+            "Age": "={{ $json.Clean_Age }}",
+            "District": "={{ $json.Clean_District }}",
+            "Survey_Date": "={{ $json.Clean_Survey_Date }}",
+            "Consent": "={{ $json.Clean_Consent }}",
+            "Processed_At": "={{ $json.Processed_At }}"
+          },
+          "matchingColumns": [
+            "Record_ID"
+          ],
+          "schema": [
+            {
+              "id": "Record_ID",
+              "displayName": "Record_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Participant_ID",
+              "displayName": "Participant_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Full_Name",
+              "displayName": "Full_Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Age",
+              "displayName": "Age",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "District",
+              "displayName": "District",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Survey_Date",
+              "displayName": "Survey_Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Consent",
+              "displayName": "Consent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Processed_At",
+              "displayName": "Processed_At",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "426c3027-0666-51b1-9bf3-f5c79fcf1f61",
+      "name": "Write Clean_Reporting_Data",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1060,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "servey-Outh-001-sheets",
+          "name": "servey-Outh-001 Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Approved, standardised, non-duplicate records only.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Needs_Review",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Record_ID": "={{ $json.Record_ID }}",
+            "Timestamp": "={{ $json.Timestamp }}",
+            "Participant_ID": "={{ $json.Participant_ID }}",
+            "Full_Name": "={{ $json.Full_Name }}",
+            "Phone": "={{ $json.Phone }}",
+            "Email": "={{ $json.Email }}",
+            "Age": "={{ $json.Age }}",
+            "District": "={{ $json.District }}",
+            "Survey_Date": "={{ $json.Survey_Date }}",
+            "Consent": "={{ $json.Consent }}",
+            "Reason_Codes": "={{ $json.Reason_Codes }}",
+            "Severity": "={{ $json.Severity }}",
+            "Temporary_Review_ID": "={{ $json.Temporary_Review_ID }}"
+          },
+          "matchingColumns": [
+            "Record_ID"
+          ],
+          "schema": [
+            {
+              "id": "Record_ID",
+              "displayName": "Record_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Participant_ID",
+              "displayName": "Participant_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Full_Name",
+              "displayName": "Full_Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Age",
+              "displayName": "Age",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "District",
+              "displayName": "District",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Survey_Date",
+              "displayName": "Survey_Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Consent",
+              "displayName": "Consent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Reason_Codes",
+              "displayName": "Reason_Codes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Severity",
+              "displayName": "Severity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Temporary_Review_ID",
+              "displayName": "Temporary_Review_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Review_Status",
+              "displayName": "Review_Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "Reviewer_Decision",
+              "displayName": "Reviewer_Decision",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "Reviewed_By",
+              "displayName": "Reviewed_By",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "Review_Date",
+              "displayName": "Review_Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "Notes",
+              "displayName": "Notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "7207f3ff-72ca-5cdb-b103-26597708870f",
+      "name": "Write Needs_Review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1060,
+        220
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "servey-Outh-001-sheets",
+          "name": "servey-Outh-001 Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Review columns (Review_Status, Reviewer_Decision, ...) are not touched, so a reviewer's work is never overwritten. Blank Review_Status = pending.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {},
+      "id": "10a6b2db-a68c-5c48-b0bf-fac77c2e6bc9",
+      "name": "Merge Written Records",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1300,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Prepare Alerts: build the staff e-mail and the Telegram text. Only records not yet logged are alerted.\nconst recs = $('Validate and Classify').all().map((i) => i.json);\nconst runId = recs.length ? recs[0].Workflow_Run_ID : '';\nconst alerts = recs.filter((r) => r.alert_needed);\nconst high = alerts.filter((r) => r.Severity === 'High');\nconst esc = (s) => String(s === undefined || s === null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst SHEET = 'https://docs.google.com/spreadsheets/d/YOUR_GOOGLE_SHEET_ID/edit';\nconst rowsHtml = alerts.slice(0, 50).map((r) =>\n  '<tr><td>' + esc(r.Record_ID) + '</td><td>' + esc(r.Participant_ID || '(missing)') + '</td><td>' + esc(r.Reason_Codes) + '</td><td>' + esc(r.Severity) + '</td></tr>').join('');\nconst more = alerts.length > 50 ? '<p>+ ' + (alerts.length - 50) + ' more records in Needs_Review.</p>' : '';\nconst gmailHtml = '<p>Hello,</p><p>' + alerts.length + ' survey record(s) need review (' + high.length + ' high severity). Run: ' + esc(runId) + '.</p>' +\n  '<table border=\"1\" cellpadding=\"6\" style=\"border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px\"><tr><th>Record ID</th><th>Participant ID</th><th>Reason codes</th><th>Severity</th></tr>' + rowsHtml + '</table>' + more +\n  '<p>Open the <a href=\"' + SHEET + '\">Needs_Review tab</a> to confirm or reject each record. Records are never deleted.</p>';\nconst tgLines = high.slice(0, 10).map((r) => '- ' + esc(r.Record_ID) + ' | ' + esc(r.Participant_ID || 'no ID') + ' | ' + esc(r.Reason_Codes));\nconst tg = 'High-severity survey records need review: ' + high.length + '\\nRun: ' + esc(runId) + '\\n' + tgLines.join('\\n') + (high.length > 10 ? '\\n+ ' + (high.length - 10) + ' more' : '') + '\\n' + SHEET;\nreturn [{ json: {\n  run_id: runId, total: recs.length, approved_count: recs.filter((r) => r.Decision === 'APPROVED').length,\n  review_count: recs.filter((r) => r.Decision === 'REVIEW').length, alert_review_count: alerts.length, alert_high_count: high.length,\n  skipped_logged_count: recs.filter((r) => r.already_logged).length,\n  gmail_subject: '[Survey Validation] ' + alerts.length + ' record(s) need review - ' + runId, gmail_html: gmailHtml, telegram_text: tg,\n} }];\n"
+      },
+      "id": "51934df1-0131-5796-a8ed-7bcc12db0f02",
+      "name": "Prepare Alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        100
+      ],
+      "notes": "Builds the Gmail summary and Telegram text. Only records not yet logged are alerted. No names or phone numbers are sent.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "40fe4d89-f931-51cc-8ff6-f39f7ce2f7b0",
+              "leftValue": "={{ $json.alert_review_count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "70b39e6f-3ef3-5761-b342-a6ca21399ea4",
+      "name": "Any Review Alerts?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1780,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "REPLACE_WITH_STAFF_EMAIL",
+        "subject": "={{ $('Prepare Alerts').first().json.gmail_subject }}",
+        "emailType": "html",
+        "message": "={{ $('Prepare Alerts').first().json.gmail_html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "4e0a6f51-ce55-5ba8-a4c4-4b320874965a",
+      "name": "Send Staff Alert (Gmail)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2020,
+        0
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "servey-Outh-001-gmail",
+          "name": "servey-Outh-001 Gmail"
+        }
+      },
+      "notes": "Replace REPLACE_WITH_STAFF_EMAIL inside n8n.",
+      "notesInFlow": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "36fa1c23-08ca-5bbc-8deb-7590cd917f69",
+              "leftValue": "={{ $('Prepare Alerts').first().json.alert_high_count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8727a411-8f90-54a8-82b0-b2bed2bddead",
+      "name": "Any High Severity?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "REPLACE_WITH_PROJECT_MANAGER_CHAT_ID",
+        "text": "={{ $('Prepare Alerts').first().json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "d5e5ef41-7966-5490-ba98-b408c156fb95",
+      "name": "Send Urgent Alert (Telegram)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2500,
+        -100
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "servey-Outh-001-telegram",
+          "name": "servey-Outh-001 Telegram"
+        }
+      },
+      "notes": "Replace the chat ID placeholder inside n8n.",
+      "notesInFlow": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Build Audit Entries: one row per newly processed record (idempotent Log_ID) + one run summary.\nconst recs = $('Validate and Classify').all().map((i) => i.json);\nconst a = $('Prepare Alerts').first().json;\nconst nowIso = new Date().toISOString();\nconst channel = (sev) => (sev === 'High' ? 'Gmail + Telegram' : 'Gmail');\nconst items = [];\nfor (const r of recs) {\n  if (r.already_logged) continue;\n  items.push({ json: {\n    Log_ID: 'LOG-' + r.Record_ID, Timestamp: nowIso, Workflow_Run_ID: r.Workflow_Run_ID, Record_ID: r.Record_ID,\n    Event_Type: 'VALIDATION_DECISION', Decision: r.Decision, Reason_Codes: r.Reason_Codes,\n    Alert_Sent: r.Decision === 'REVIEW' ? channel(r.Severity) : 'No',\n    Details: r.Decision === 'APPROVED' ? 'Written to Clean_Reporting_Data' : 'Held in Needs_Review, severity ' + r.Severity + (r.Duplicate_Note ? '. ' + r.Duplicate_Note : ''),\n  } });\n}\nitems.push({ json: {\n  Log_ID: 'LOG-' + a.run_id + '-SUMMARY', Timestamp: nowIso, Workflow_Run_ID: a.run_id, Record_ID: '', Event_Type: 'RUN_SUMMARY', Decision: 'COMPLETED', Reason_Codes: '',\n  Alert_Sent: a.alert_review_count > 0 ? (a.alert_high_count > 0 ? 'Gmail + Telegram' : 'Gmail') : 'No',\n  Details: 'Processed ' + a.total + ' record(s): ' + a.approved_count + ' approved, ' + a.review_count + ' held for review, ' + a.skipped_logged_count + ' already logged earlier (no new audit row, no new alert)',\n} });\nreturn items;\n"
+      },
+      "id": "96ee6b9e-e1f0-5d80-a640-0197d6793bc0",
+      "name": "Build Audit Entries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2740,
+        100
+      ],
+      "notes": "Runs only after alerts succeeded, so Alert_Sent is truthful.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Audit_Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Log_ID": "={{ $json.Log_ID }}",
+            "Timestamp": "={{ $json.Timestamp }}",
+            "Workflow_Run_ID": "={{ $json.Workflow_Run_ID }}",
+            "Record_ID": "={{ $json.Record_ID }}",
+            "Event_Type": "={{ $json.Event_Type }}",
+            "Decision": "={{ $json.Decision }}",
+            "Reason_Codes": "={{ $json.Reason_Codes }}",
+            "Alert_Sent": "={{ $json.Alert_Sent }}",
+            "Details": "={{ $json.Details }}"
+          },
+          "matchingColumns": [
+            "Log_ID"
+          ],
+          "schema": [
+            {
+              "id": "Log_ID",
+              "displayName": "Log_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Workflow_Run_ID",
+              "displayName": "Workflow_Run_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Record_ID",
+              "displayName": "Record_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Event_Type",
+              "displayName": "Event_Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Decision",
+              "displayName": "Decision",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Reason_Codes",
+              "displayName": "Reason_Codes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Alert_Sent",
+              "displayName": "Alert_Sent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Details",
+              "displayName": "Details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "1278b276-12a6-518d-97ee-d0152ee836ee",
+      "name": "Write Audit_Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2980,
+        100
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "servey-Outh-001-sheets",
+          "name": "servey-Outh-001 Google Sheets"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "notes": "Upsert on Log_ID: re-runs never duplicate record entries.",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Form Response Added": {
+      "main": [
+        [
+          {
+            "node": "Prepare Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Batch Run": {
+      "main": [
+        [
+          {
+            "node": "Read All Form Responses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read All Form Responses": {
+      "main": [
+        [
+          {
+            "node": "Prepare Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Records": {
+      "main": [
+        [
+          {
+            "node": "Save to Raw_Submissions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Raw_Submissions": {
+      "main": [
+        [
+          {
+            "node": "TC-10 Simulated Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TC-10 Simulated Failure": {
+      "main": [
+        [
+          {
+            "node": "Read Raw_Submissions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Raw_Submissions": {
+      "main": [
+        [
+          {
+            "node": "Read Audit_Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Audit_Log": {
+      "main": [
+        [
+          {
+            "node": "Validate and Classify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and Classify": {
+      "main": [
+        [
+          {
+            "node": "Is Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Written Records": {
+      "main": [
+        [
+          {
+            "node": "Prepare Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Alerts": {
+      "main": [
+        [
+          {
+            "node": "Any Review Alerts?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Staff Alert (Gmail)": {
+      "main": [
+        [
+          {
+            "node": "Any High Severity?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Urgent Alert (Telegram)": {
+      "main": [
+        [
+          {
+            "node": "Build Audit Entries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Audit Entries": {
+      "main": [
+        [
+          {
+            "node": "Write Audit_Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Approved?": {
+      "main": [
+        [
+          {
+            "node": "Write Clean_Reporting_Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write Needs_Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Clean_Reporting_Data": {
+      "main": [
+        [
+          {
+            "node": "Merge Written Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Needs_Review": {
+      "main": [
+        [
+          {
+            "node": "Merge Written Records",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Any Review Alerts?": {
+      "main": [
+        [
+          {
+            "node": "Send Staff Alert (Gmail)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Audit Entries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any High Severity?": {
+      "main": [
+        [
+          {
+            "node": "Send Urgent Alert (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Audit Entries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Kampala",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "research-survey-001"
+  }
+}
